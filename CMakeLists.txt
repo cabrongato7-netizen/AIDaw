@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(AIDaw VERSION 0.4.0 LANGUAGES C CXX)
+project(AIDaw VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,7 +22,8 @@ FetchContent_Declare(tracktion
 FetchContent_MakeAvailable(tracktion)
 
 juce_add_gui_app(AIDaw PRODUCT_NAME "AI DAW" VERSION ${PROJECT_VERSION})
-target_sources(AIDaw PRIVATE Source/Main.cpp)
+target_sources(AIDaw PRIVATE Source/Main.cpp Source/AI/CredentialStore.cpp)
+target_include_directories(AIDaw PRIVATE Source)
 
 target_compile_definitions(AIDaw PRIVATE
     JUCE_WASAPI=1

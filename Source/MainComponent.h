@@ -1,14 +1,24 @@
 #pragma once
-#include "PianoRoll.h"
+#include "UI/ChannelRack.h"
+#include "UI/ChatSidebar.h"
+#include "UI/Mixer.h"
+#include "UI/PianoRoll.h"
 
-class MainComponent final : public juce::Component
+class MainComponent final : public juce::Component, private juce::Timer
 {
 public:
     MainComponent()
     {
-        for (auto* c : std::initializer_list<juce::Component*> { &playButton, &stopButton, &undoButton,
-                 &redoButton, &openButton, &saveButton, &exportButton, &addButton, &bpmSlider, &rollView })
+        for (auto* c : std::initializer_list<juce::Component*> { &playButton, &stopButton, &undoButton, &redoButton,
+                 &openButton, &saveButton, &exportButton, &addButton, &bpm, &barsBox, &barBox, &rackView,
+                 &rollTab, &mixerTab, &rollView, &chat })
             addAndMakeVisible (c);
+
+        addChildComponent (mixerView);
+        rackView.setViewedComponent (&rack, false);
+        rollView.setViewedComponent (&roll, false);
+        mixerView.setViewedComponent (&mixer, false);
+        rackView.setScrollBarsShown (true, false);
 
         playButton.onClick   = [this] { session.play(); };
         stopButton.onClick   = [this] { session.stop(); };
@@ -17,102 +27,151 @@ public:
         openButton.onClick   = [this] { chooseFile (Action::open); };
         saveButton.onClick   = [this] { chooseFile (Action::save); };
         exportButton.onClick = [this] { chooseFile (Action::exportWav); };
-        addButton.onClick    = [this] { session.addTrack(); selected = session.getNumTracks() - 1; refresh(); };
-
-        bpmSlider.setSliderStyle (juce::Slider::IncDecButtons);
-        bpmSlider.setRange (40.0, 240.0, 1.0);
-        bpmSlider.setTextValueSuffix (" BPM");
-        bpmSlider.onValueChange = [this] { session.setBpm (bpmSlider.getValue()); };
-
-        for (int t = 0; t < DawSession::maxTracks; ++t)
+        addButton.onClick    = [this]
         {
-            auto* name = names.add (new juce::TextButton ("Track " + juce::String (t + 1)));
-            name->onClick = [this, t] { selected = t; refresh(); };
-            addChildComponent (name);
+            session.begin ("Add track");
+            if (const int t = session.addTrack ("Synth " + juce::String (session.getNumTracks() + 1), false); t >= 0)
+                rack.selected = t;
+            refresh();
+        };
 
-            for (int s = 0; s < DawSession::numSteps; ++s)
-            {
-                auto* pad = pads.add (new juce::TextButton());
-                pad->onClick = [this, t, s] { session.toggleStep (t, s); selected = t; refresh(); };
-                addChildComponent (pad);
-            }
-        }
+        // LCD tempo readout: drag up or down, or double-click to type.
+        bpm.setSliderStyle (juce::Slider::LinearBarVertical);
+        bpm.setRange (40.0, 240.0, 0.01);
+        bpm.setNumDecimalPlacesToDisplay (2);
+        bpm.setTextValueSuffix (" BPM");
+        bpm.setSliderSnapsToMousePosition (false);
+        bpm.setColour (juce::Slider::textBoxTextColourId, theme::orange);
+        bpm.onDragStart = [this] { session.begin ("Tempo"); };
+        bpm.onValueChange = [this]
+        {
+            if (! bpm.isMouseButtonDown())
+                session.begin ("Tempo");
+            session.setBpm (bpm.getValue());
+        };
 
-        rollView.setViewedComponent (&roll, false);
-        rollView.setScrollBarsShown (true, false);
-        roll.onChange = [this] { refreshPads(); };
+        for (int i = 1; i <= DawSession::maxBars; ++i)
+            barsBox.addItem (juce::String (i) + (i == 1 ? " bar" : " bars"), i);
 
-        setSize (1000, 700);
+        barsBox.onChange = [this]
+        {
+            session.begin ("Pattern length");
+            session.setBars (barsBox.getSelectedId());
+            refresh();
+        };
+        barBox.onChange = [this] { rack.bar = barBox.getSelectedId() - 1; rack.repaint(); };
+
+        rollTab.onClick  = [this] { showMixer (false); };
+        mixerTab.onClick = [this] { showMixer (true); };
+        rack.onChange = [this] { refresh(); };
+        roll.onChange = [this] { rack.repaint(); };
+        chat.onProjectChanged = [this] { refresh(); };
+
+        setWantsKeyboardFocus (true);
+        setSize (1280, 760);
+        showMixer (false);
         refresh();
         rollView.setViewPosition (0, (PianoRoll::highest - 72) * PianoRoll::rowHeight);
+        startTimerHz (30);
     }
 
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1c1d21)); }
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (theme::background);
+        g.setGradientFill ({ theme::header.brighter (0.15f), 0.0f, 0.0f, theme::header.darker (0.2f), 0.0f, 48.0f, false });
+        g.fillRect (0, 0, getWidth(), 48);
+        g.setColour (theme::border);
+        g.fillRect (0, 48, getWidth(), 2);
+    }
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced (8);
-        auto bar = area.removeFromTop (32);
+        auto area = getLocalBounds();
+        auto bar = area.removeFromTop (48).reduced (6, 8);
+        bpm.setBounds (bar.removeFromLeft (130));
+        bar.removeFromLeft (8);
 
-        for (auto* b : { &playButton, &stopButton, &undoButton, &redoButton,
-                         &openButton, &saveButton, &exportButton, &addButton })
-            b->setBounds (bar.removeFromLeft (80).reduced (2));
+        for (auto* b : { &playButton, &stopButton, &undoButton, &redoButton, &openButton, &saveButton, &exportButton, &addButton })
+            b->setBounds (bar.removeFromLeft (68).reduced (1, 0));
 
-        bpmSlider.setBounds (bar.removeFromLeft (190).reduced (6, 2));
+        barsBox.setBounds (bar.removeFromLeft (90).reduced (4, 2));
+        barBox.setBounds (bar.removeFromLeft (100).reduced (4, 2));
+
+        area.removeFromTop (2);
+        chat.setBounds (area.removeFromRight (320));
+        area = area.reduced (6);
+
+        rackView.setBounds (area.removeFromTop (juce::jmin (rack.getHeight(), area.getHeight() / 2)));
+        rack.setSize (rackView.getWidth() - rackView.getScrollBarThickness(), rack.getHeight());
+        rack.sync();
+
         area.removeFromTop (6);
-
-        for (int t = 0; t < session.getNumTracks(); ++t)
-        {
-            auto row = area.removeFromTop (32);
-            names[t]->setBounds (row.removeFromLeft (80).reduced (2));
-            const int width = row.getWidth() / DawSession::numSteps;
-
-            for (int s = 0; s < DawSession::numSteps; ++s)
-                pads[t * DawSession::numSteps + s]->setBounds (row.removeFromLeft (width).reduced (2));
-        }
-
-        area.removeFromTop (8);
+        auto tabs = area.removeFromTop (26);
+        rollTab.setBounds (tabs.removeFromLeft (100).reduced (1));
+        mixerTab.setBounds (tabs.removeFromLeft (100).reduced (1));
         rollView.setBounds (area);
-        roll.setSize (area.getWidth() - rollView.getScrollBarThickness(), roll.getHeight());
+        mixerView.setBounds (area);
+        roll.setSize (juce::jmax (area.getWidth() - rollView.getScrollBarThickness(),
+                                  PianoRoll::keyWidth + session.getNumSteps() * 10), roll.getHeight());
+        mixer.setSize (juce::jmax (area.getWidth(), session.getNumTracks() * Mixer::stripWidth),
+                       area.getHeight() - mixerView.getScrollBarThickness());
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        const auto command = juce::ModifierKeys::commandModifier;
+
+        if (key == juce::KeyPress ('z', command, 0))      undoButton.triggerClick();
+        else if (key == juce::KeyPress ('y', command, 0)) redoButton.triggerClick();
+        else if (key == juce::KeyPress::spaceKey)         (session.isPlaying() ? stopButton : playButton).triggerClick();
+        else return false;
+
+        return true;
     }
 
 private:
     enum class Action { open, save, exportWav };
 
+    void showMixer (bool show)
+    {
+        mixerView.setVisible (show);
+        rollView.setVisible (! show);
+        mixerTab.setToggleState (show, juce::dontSendNotification);
+        rollTab.setToggleState (! show, juce::dontSendNotification);
+    }
+
+    // Brings every panel into line with the project.
     void refresh()
     {
-        const int count = session.getNumTracks();
-        selected = juce::jlimit (0, count - 1, selected);
-        roll.track = selected;
-        bpmSlider.setValue (session.getBpm(), juce::dontSendNotification);
+        rack.selected = juce::jlimit (0, session.getNumTracks() - 1, rack.selected);
+        roll.track = rack.selected;
+        bpm.setValue (session.getBpm(), juce::dontSendNotification);
+        barsBox.setSelectedId (session.getBars(), juce::dontSendNotification);
 
-        for (int t = 0; t < DawSession::maxTracks; ++t)
-        {
-            names[t]->setVisible (t < count);
-            names[t]->setColour (juce::TextButton::buttonColourId,
-                                 juce::Colour (t == selected ? 0xff4b6584 : 0xff25272d));
-        }
+        rack.bar = juce::jlimit (0, session.getBars() - 1, rack.bar);
+        barBox.clear (juce::dontSendNotification);
+        for (int i = 1; i <= session.getBars(); ++i)
+            barBox.addItem ("Edit bar " + juce::String (i), i);
+        barBox.setSelectedId (rack.bar + 1, juce::dontSendNotification);
 
-        refreshPads();
+        rack.sync();
+        mixer.sync();
         resized();
         roll.repaint();
     }
 
-    void refreshPads()
+    void timerCallback() override
     {
-        for (int i = 0; i < pads.size(); ++i)
+        playButton.setToggleState (session.isPlaying(), juce::dontSendNotification);
+        const int step = session.getPlayStep();
+
+        if (step != roll.playStep)
         {
-            const int track = i / DawSession::numSteps, step = i % DawSession::numSteps;
-            const bool exists = track < session.getNumTracks();
-            pads[i]->setVisible (exists);
-
-            if (exists)
-                pads[i]->setColour (juce::TextButton::buttonColourId,
-                                    juce::Colour (session.isStepOn (track, step) ? 0xffff9f43
-                                                  : (step / 4) % 2 == 0 ? 0xff3a3d45 : 0xff2d3037));
+            roll.playStep = step;
+            rack.playStep = step >= 0 && step / 16 == rack.bar ? step % 16 : -1;
+            roll.repaint();
+            rack.repaint();
         }
-
-        roll.repaint();
     }
 
     void chooseFile (Action action)
@@ -123,8 +182,7 @@ private:
                                                        juce::File(), "*" + extension);
         const int flags = juce::FileBrowserComponent::canSelectFiles
                         | (opening ? juce::FileBrowserComponent::openMode
-                                   : juce::FileBrowserComponent::saveMode
-                                         | juce::FileBrowserComponent::warnAboutOverwriting);
+                                   : juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting);
 
         chooser->launchAsync (flags, [this, action, extension] (const juce::FileChooser& fc)
         {
@@ -137,7 +195,7 @@ private:
             if (action == Action::open)
             {
                 ok = session.load (file);
-                selected = 0;
+                rack.selected = 0;
                 refresh();
             }
             else
@@ -153,13 +211,15 @@ private:
     }
 
     DawSession session;
+    ChannelRack rack { session };
     PianoRoll roll { session };
-    juce::Viewport rollView;
-    juce::TextButton playButton { "Play" }, stopButton { "Stop" }, undoButton { "Undo" },
-                     redoButton { "Redo" }, openButton { "Open" }, saveButton { "Save" },
-                     exportButton { "Export" }, addButton { "+ Track" };
-    juce::Slider bpmSlider;
-    juce::OwnedArray<juce::TextButton> names, pads;
+    Mixer mixer { session };
+    ChatSidebar chat { session };
+    juce::Viewport rackView, rollView, mixerView;
+    juce::TextButton playButton { "Play" }, stopButton { "Stop" }, undoButton { "Undo" }, redoButton { "Redo" },
+                     openButton { "Open" }, saveButton { "Save" }, exportButton { "Export" }, addButton { "+ Track" },
+                     rollTab { "Piano Roll" }, mixerTab { "Mixer" };
+    juce::Slider bpm;
+    juce::ComboBox barsBox, barBox;
     std::unique_ptr<juce::FileChooser> chooser;
-    int selected = 0;
 };
