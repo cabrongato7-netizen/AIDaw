@@ -26,9 +26,14 @@ private:
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
             setResizable (true, false);
-            setResizeLimits (1200, 640, 4000, 2400);
+            setResizeLimits (900, 560, 8000, 4000);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
+
+            // Maximise on small or scaled screens, so the AI sidebar is never off the edge.
+            if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+                if (getWidth() >= display->userArea.getWidth() || getHeight() >= display->userArea.getHeight())
+                    setFullScreen (true);
         }
 
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
